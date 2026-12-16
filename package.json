@@ -1,6 +1,6 @@
 {
   "name": "@yusukeshib/pi-token-usage",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Subscription plan usage (Claude, ChatGPT/Codex) in the pi footer and as a tool.",
   "keywords": [
     "pi-package",
@@ -26,6 +26,7 @@
     "usage.ts",
     "anthropic.ts",
     "openai-codex.ts",
+    "schedule.ts",
     "README.md",
     "LICENSE"
   ],

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { isAnthropic, isAnthropicOAuthToken, normalizeAnthropic } from "./anthropic.ts";
 import { codexAccountId, isOpenAICodex, normalizeOpenAICodex } from "./openai-codex.ts";
-import { describe, formatReset, formatStatus, windowLabel, windowName } from "./usage.ts";
+import { afterFailure, afterSuccess, CLAIM_MS, claim, INTERVAL_MS, isDue, MAX_BACKOFF_MS } from "./schedule.ts";
+import { describe, formatReset, formatStatus, parseRetryAfter, windowLabel, windowName } from "./usage.ts";
 
 const now = new Date(2026, 11, 16, 9, 0); // Wed 16 Dec 2026, 09:00 local time.
 const today = new Date(2026, 11, 16, 14, 59);
@@ -96,6 +97,52 @@ test("ChatGPT plan windows", () => {
 	expect(text).toContain("- 5-hour window, Spark: 0% used");
 	expect(text).toContain("Credits balance: 42.");
 	expect(text).not.toContain("Extra usage");
+});
+
+test("requests at most every 10 minutes", () => {
+	const t = 1_000_000;
+	expect(INTERVAL_MS).toBe(600_000);
+	expect(isDue(undefined, t)).toBe(true);
+	const ok = afterSuccess({ a: 1 }, t);
+	expect(isDue(ok, t + INTERVAL_MS - 1)).toBe(false);
+	expect(isDue(ok, t + INTERVAL_MS)).toBe(true);
+});
+
+test("a claim keeps other sessions from asking", () => {
+	const t = 1_000_000;
+	const claimed = claim(afterSuccess({ a: 1 }, t - INTERVAL_MS), t);
+	expect(isDue(claimed, t + 1)).toBe(false);
+	expect(isDue(claimed, t + CLAIM_MS)).toBe(true);
+	expect(claimed.raw).toEqual({ a: 1 });
+});
+
+test("failures back off and keep the last good response", () => {
+	const t = 1_000_000;
+	let s = afterSuccess({ a: 1 }, t);
+	const waits: number[] = [];
+	for (let i = 0; i < 5; i++) {
+		s = afterFailure(s, "HTTP 429", t);
+		waits.push((s.nextFetchAt - t) / 60_000);
+	}
+	expect(waits).toEqual([10, 20, 40, 60, 60]);
+	expect(s.raw).toEqual({ a: 1 });
+	expect(s.fetchedAt).toBe(t);
+	expect(afterFailure(undefined, "HTTP 429", t, 2 * MAX_BACKOFF_MS).nextFetchAt).toBe(t + 2 * MAX_BACKOFF_MS);
+	expect(afterSuccess({}, t).failures).toBe(0);
+});
+
+test("Retry-After", () => {
+	const now = Date.parse("2026-12-16T12:00:00Z");
+	expect(parseRetryAfter("120", now)).toBe(120_000);
+	expect(parseRetryAfter("Wed, 16 Dec 2026 12:05:00 GMT", now)).toBe(300_000);
+	expect(parseRetryAfter(null, now)).toBeUndefined();
+	expect(parseRetryAfter("soon", now)).toBeUndefined();
+});
+
+test("stale usage is marked in the tool answer", () => {
+	const usage = normalizeAnthropic({ limits: [{ kind: "session", percent: 5 }] });
+	const text = describe("anthropic", { kind: "usage", usage, fetchedAt: 0, error: "HTTP 429" });
+	expect(text).toContain("stale: the latest lookup failed (HTTP 429)");
 });
 
 test("describe without usage", () => {

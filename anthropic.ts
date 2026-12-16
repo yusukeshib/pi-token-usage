@@ -3,7 +3,7 @@
  * (`/api/oauth/usage`, undocumented), for `anthropic` and `anthropic-*`
  * providers signed in with OAuth.
  */
-import { formatMoney, type PlanUsage, type Window } from "./usage.ts";
+import { formatMoney, HttpError, type PlanUsage, type Window } from "./usage.ts";
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 
@@ -76,6 +76,6 @@ export async function fetchAnthropic(token: string): Promise<unknown> {
 		},
 		signal: AbortSignal.timeout(10_000),
 	});
-	if (!res.ok) throw new Error(`HTTP ${res.status}`);
+	if (!res.ok) throw HttpError.from(res);
 	return res.json();
 }

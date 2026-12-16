@@ -26,13 +26,13 @@ pi install npm:@yusukeshib/pi-token-usage
 
 ## What it adds
 
-- **Footer status.** Every 15 seconds, and whenever the model changes, the
-  footer shows each window of the current provider: `[5h]`, `[7d]`, or a
+- **Footer status.** The footer shows each window of the current provider: `[5h]`, `[7d]`, or a
   model- or feature-scoped window such as `[7d Opus]` once it is in use. `⚠`
   marks a window near or at its limit. Claude accounts with extra usage
   enabled show `extra on`; accounts without plan limits that bill extra usage
   show `pay-per-use $…`. When a poll fails, the last good value stays with
-  `(stale: …)`.
+  `(stale: …)`. It updates when the model changes and re-reads the shared
+  cache every 15 seconds; that does not send requests (see below).
 - **`token_usage` tool.** Agents can read the same data as plain text, for the
   current provider or any other one:
 
@@ -43,11 +43,18 @@ pi install npm:@yusukeshib/pi-token-usage
   Extra usage is disabled: requests stop at a limit until it resets.
   ```
 
-## Caching
+## Requests and caching
 
-Responses are cached per provider in
-`~/.pi/agent/cache/pi-token-usage/<provider>.json` (usage only, never the
-token), so several pi sessions on one host share one request per interval.
+The usage endpoints are rate-limited, so the extension asks each provider at
+most **once every 10 minutes per host**. The footer and the tool read the
+response from `~/.pi/agent/cache/pi-token-usage/<provider>.json` (usage only,
+never the token), which every pi session on the host shares, together with
+the time of the next request. A session claims a request in that file before
+sending it, so other sessions do not send one at the same time.
+
+After a failed request the wait doubles (10, 20, 40, then 60 minutes at
+most), or is longer if the response has a `Retry-After` header. Until a
+request succeeds again, the last good values stay, marked as stale.
 
 ## Development
 

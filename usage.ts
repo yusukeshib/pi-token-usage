@@ -28,9 +28,34 @@ export type PlanUsage = {
 	notes?: string[];
 };
 
+/** A non-2xx response; `retryAfterMs` comes from a `Retry-After` header. */
+export class HttpError extends Error {
+	constructor(
+		readonly status: number,
+		readonly retryAfterMs?: number,
+	) {
+		super(`HTTP ${status}`);
+		this.name = "HttpError";
+	}
+
+	static from(res: Response, now: number = Date.now()): HttpError {
+		return new HttpError(res.status, parseRetryAfter(res.headers.get("retry-after"), now));
+	}
+}
+
+/** `Retry-After` as delay seconds or an HTTP date, in milliseconds from `now`. */
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
+	if (!value) return undefined;
+	const seconds = Number(value);
+	if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+	const date = Date.parse(value);
+	return Number.isNaN(date) ? undefined : Math.max(0, date - now);
+}
+
 export type Lookup =
 	| { kind: "unsupported" | "no_auth" | "api_key" }
-	| { kind: "usage"; usage: PlanUsage; fetchedAt: number }
+	/** `error` is set when the latest request failed and `usage` is the last good one. */
+	| { kind: "usage"; usage: PlanUsage; fetchedAt: number; error?: string }
 	| { kind: "error"; error: string };
 
 /** ` (14:59)` for today, ` (Sat 17:59)` otherwise; empty without a time. */
@@ -92,7 +117,8 @@ export function describe(provider: string, result: Lookup): string {
 	}
 	const { usage } = result;
 	const plan = usage.plan ? `, plan ${usage.plan}` : "";
-	const lines = [`${provider}${plan} (as of ${new Date(result.fetchedAt).toISOString()}):`];
+	const stale = result.error ? `, stale: the latest lookup failed (${result.error})` : "";
+	const lines = [`${provider}${plan} (as of ${new Date(result.fetchedAt).toISOString()}${stale}):`];
 	if (usage.windows.length === 0) lines.push("No plan limits.");
 	for (const w of usage.windows) {
 		const resets = w.resetsAt ? w.resetsAt.toISOString() : "unknown";

@@ -3,14 +3,15 @@
  * the active provider: Claude plans for `anthropic` / `anthropic-*`, ChatGPT
  * plans for `openai-codex` / `openai-codex-*`.
  *
- * Every 15 seconds it polls the provider's usage endpoint and shows each
+ * It asks the provider's usage endpoint at most once every 10 minutes per host (backing
+ * off on failures and honoring `Retry-After`) and shows each
  * rate-limit window, its use, and when it resets, for example
  * `[5h] 12% (14:59) · [7d] 3% (Sat 17:59)`. An API key shows
  * `API key (pay-per-use)`. The status goes through `ctx.ui.setStatus`.
  *
- * Responses are cached per provider under `~/.pi/agent/cache/pi-token-usage/`
- * (usage only, never the token), so several pi sessions on one host share one
- * request per interval.
+ * Responses and the request schedule are cached per provider under
+ * `~/.pi/agent/cache/pi-token-usage/` (usage only, never the token), so all pi
+ * sessions on one host share one request per interval.
  */
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -19,14 +20,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { fetchAnthropic, isAnthropic, isAnthropicOAuthToken, normalizeAnthropic } from "./anthropic.ts";
 import { codexAccountId, fetchOpenAICodex, isOpenAICodex, normalizeOpenAICodex } from "./openai-codex.ts";
-import { describe, formatStatus, type Lookup, type PlanUsage } from "./usage.ts";
+import { afterFailure, afterSuccess, type Cached, claim, isDue } from "./schedule.ts";
+import { describe, formatStatus, HttpError, type Lookup, type PlanUsage } from "./usage.ts";
 
 const STATUS_KEY = "pi-token-usage";
-const INTERVAL_MS = 15_000;
+/** How often the footer re-reads the shared cache; requests follow `schedule.ts`. */
+const REFRESH_MS = 15_000;
 const CACHE_DIR = join(homedir(), ".pi", "agent", "cache", "pi-token-usage");
-
-/** The raw response is cached so that the normalization can change between versions. */
-type Cached = { fetchedAt: number; raw?: unknown; error?: string };
 
 type Source = { fetch: () => Promise<unknown>; normalize: (raw: unknown) => PlanUsage };
 
@@ -46,8 +46,8 @@ async function writeCache(file: string, data: Cached): Promise<void> {
 }
 
 function errorText(err: unknown): string {
-	if (!(err instanceof Error)) return "error";
-	return err.message.startsWith("HTTP ") ? err.message : err.name;
+	if (err instanceof HttpError) return err.message;
+	return err instanceof Error ? err.name : "error";
 }
 
 /** How to read the usage of `provider` with `token`, or why it cannot be read. */
@@ -77,18 +77,22 @@ async function lookup(ctx: ExtensionContext, provider: string | undefined): Prom
 
 	const file = join(CACHE_DIR, `${provider}.json`);
 	let data = await readCache(file);
-	if (!data || Date.now() - data.fetchedAt >= INTERVAL_MS - 1_000) {
-		const fetchedAt = Date.now();
+	if (isDue(data, Date.now())) {
+		const prev = data;
+		await writeCache(file, claim(prev, Date.now())).catch(() => {});
 		try {
-			data = { fetchedAt, raw: await src.fetch() };
+			data = afterSuccess(await src.fetch(), Date.now());
 		} catch (err) {
-			data = { fetchedAt, error: errorText(err) };
+			const retryAfter = err instanceof HttpError ? err.retryAfterMs : undefined;
+			data = afterFailure(prev, errorText(err), Date.now(), retryAfter);
 		}
 		await writeCache(file, data).catch(() => {});
 	}
-	if (data.raw === undefined) return { kind: "error", error: data.error ?? "error" };
+	if (data?.raw === undefined || data.fetchedAt === undefined) {
+		return { kind: "error", error: data?.error ?? "error" };
+	}
 	try {
-		return { kind: "usage", usage: src.normalize(data.raw), fetchedAt: data.fetchedAt };
+		return { kind: "usage", usage: src.normalize(data.raw), fetchedAt: data.fetchedAt, error: data.error };
 	} catch {
 		return { kind: "error", error: "unexpected response" };
 	}
@@ -114,8 +118,6 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let running = false;
-	// The last successful text per provider, kept when a later poll fails.
-	const lastGood = new Map<string, string>();
 
 	const stop = () => {
 		clearInterval(timer);
@@ -139,15 +141,12 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 					break;
 				case "usage": {
 					const text = formatStatus(result.usage);
-					lastGood.set(provider as string, text);
-					ctx.ui.setStatus(STATUS_KEY, text);
+					ctx.ui.setStatus(STATUS_KEY, result.error ? `${text} (stale: ${result.error})` : text);
 					break;
 				}
-				case "error": {
-					const prev = lastGood.get(provider as string);
-					ctx.ui.setStatus(STATUS_KEY, prev ? `${prev} (stale: ${result.error})` : `usage: ${result.error}`);
+				case "error":
+					ctx.ui.setStatus(STATUS_KEY, `usage: ${result.error}`);
 					break;
-				}
 			}
 		} catch {
 			// Never let a status poll break the session.
@@ -160,7 +159,7 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 		stop();
 		if (!ctx.hasUI) return;
 		void update(ctx);
-		timer = setInterval(() => void update(ctx), INTERVAL_MS);
+		timer = setInterval(() => void update(ctx), REFRESH_MS);
 		timer.unref();
 	});
 

@@ -3,7 +3,7 @@
  * (`/backend-api/wham/usage`, undocumented), for `openai-codex` and
  * `openai-codex-*` providers signed in with a ChatGPT account.
  */
-import { type PlanUsage, type Window, windowLabel, windowName } from "./usage.ts";
+import { HttpError, type PlanUsage, type Window, windowLabel, windowName } from "./usage.ts";
 
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const JWT_CLAIM = "https://api.openai.com/auth";
@@ -88,6 +88,6 @@ export async function fetchOpenAICodex(token: string, accountId: string): Promis
 		},
 		signal: AbortSignal.timeout(10_000),
 	});
-	if (!res.ok) throw new Error(`HTTP ${res.status}`);
+	if (!res.ok) throw HttpError.from(res);
 	return res.json();
 }
