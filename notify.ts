@@ -1,49 +1,29 @@
 /**
- * When to tell the agent about its usage. Pure state transitions, so the
- * extension only feeds observations in and delivers the returned notes.
+ * When to tell the agent about its usage, and the session cost the
+ * `token_usage` tool reports. Pure functions, so the extension only feeds
+ * observations in and delivers the returned notes.
  *
- * - Plan windows: a note when a window enters a new step (every 10% below
- *   80%, every 5% from 80%) or resets. The first observation of a window only
- *   sets the baseline unless it is already at 80% or more.
- * - Session cost: a note when the cost of this pi session crosses a step of
- *   $1, $2, $5, $10, $20, $50, ...
- *
- * - Context length: a note when the context passes 200K tokens and every
- *   100K after that. After compaction the level drops, so later steps are
- *   noted again.
- *
- * Account-wide numbers (pay-per-use spend, extra usage on/off) are never
- * notified: the agent cannot act on them.
+ * Only the context length triggers a note: when the context passes 200K
+ * tokens and every 100K after that. After compaction the level drops, so
+ * later steps are noted again. The note also carries the plan usage of the
+ * current provider and the session cost; neither triggers a note itself.
  */
 import type { PlanUsage } from "./usage.ts";
 
-export const WARN_PERCENT = 80;
-
-/** The step a percentage is in: 0, 10, ..., 70, then 80, 85, 90, 95, 100. */
-export function percentStep(percent: number): number {
-	const p = Math.max(0, Math.min(100, percent));
-	if (p < WARN_PERCENT) return Math.floor(p / 10) * 10;
-	return Math.min(100, WARN_PERCENT + Math.floor((p - WARN_PERCENT) / 5) * 5);
+/** `anthropic 5-hour session: 21% used, resets 2026-12-16T17:00:00.000Z` per window. */
+export function planLines(provider: string, usage: PlanUsage): string[] {
+	return usage.windows.map((w) => {
+		const resets = w.resetsAt ? `, resets ${w.resetsAt.toISOString()}` : "";
+		return `${provider} ${w.name}: ${Math.round(w.percent)}% used${resets}`;
+	});
 }
-
-/** The highest cost step at or below `cost`: 1, 2, 5, 10, 20, 50, ...; 0 below $1. */
-export function costStep(cost: number): number {
-	if (!(cost >= 1)) return 0;
-	const base = 10 ** Math.floor(Math.log10(cost));
-	for (const m of [5, 2, 1]) if (cost >= m * base) return m * base;
-	return base;
-}
-
-type WindowState = { step: number; resetsAt?: number };
 
 export type NotifyState = {
-	windows: Map<string, WindowState>;
-	costStep: number;
 	contextStep: number;
 };
 
 export function initialState(): NotifyState {
-	return { windows: new Map(), costStep: 0, contextStep: 0 };
+	return { contextStep: 0 };
 }
 
 export const CONTEXT_FIRST_STEP = 200_000;
@@ -70,28 +50,6 @@ export function contextNote(state: NotifyState, tokens: number, contextWindow?: 
 	state.contextStep = step;
 	if (step <= prev) return undefined;
 	return `${describeContext(tokens, contextWindow)}; passed ${k(step)}`;
-}
-
-/** Notes for the windows of a fresh plan usage reading, `provider`-scoped. */
-export function planNotes(state: NotifyState, provider: string, usage: PlanUsage): string[] {
-	const notes: string[] = [];
-	for (const w of usage.windows) {
-		const key = `${provider}:${w.label}`;
-		const step = percentStep(w.percent);
-		const resetsAt = w.resetsAt?.getTime();
-		const prev = state.windows.get(key);
-		state.windows.set(key, { step, resetsAt });
-		const resets = w.resetsAt ? `, resets ${w.resetsAt.toISOString()}` : "";
-		const line = `${provider} ${w.name}: ${Math.round(w.percent)}% used${resets}`;
-		if (!prev) {
-			if (step >= WARN_PERCENT) notes.push(line);
-		} else if (step > prev.step) {
-			notes.push(line);
-		} else if (step < prev.step && resetsAt !== prev.resetsAt) {
-			notes.push(`${line} (the window reset)`);
-		}
-	}
-	return notes;
 }
 
 /** Cost of a pi session: its own model calls and the subagents it started. */
@@ -131,12 +89,4 @@ export function describeCost(cost: SessionCost): string {
 		? ` ($${cost.own.toFixed(2)} own, $${cost.subagents.toFixed(2)} by subagents it started)`
 		: "";
 	return `this pi session has cost $${sum.toFixed(2)} so far${split}`;
-}
-
-/** A note when the session cost, subagents included, crossed a new step. */
-export function costNote(state: NotifyState, cost: SessionCost): string | undefined {
-	const step = costStep(cost.own + cost.subagents);
-	if (step <= state.costStep) return undefined;
-	state.costStep = step;
-	return `${describeCost(cost)}; passed $${step}`;
 }

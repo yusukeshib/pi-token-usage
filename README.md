@@ -45,20 +45,22 @@ pi install npm:@yusukeshib/pi-token-usage
   The current context 212K tokens (21% of 1000K).
   ```
 
-- **Notes to the agent.** The agent is told about usage it can act on, as a
-  hidden `[usage: ...]` message:
-  - a plan window entering a new step (every 10% below 80%, every 5% from
-    80%) or resetting; the first reading only sets the baseline unless it is
-    already at 80% or more;
-  - the session cost passing $1, $2, $5, $10, $20, $50, ... The cost counts
-    the session's own model calls and the usage entries of kind `subagent`
-    that babysit records for agents the session started, and names both;
-  - the context passing 200K tokens and every 100K after that, so the agent
-    can compact at a good point. After compaction the level drops and later
-    steps are noted again.
+- **Notes to the agent.** The agent is told, as a hidden `[usage: ...]`
+  message, when the context passes 200K tokens and every 100K after that, so
+  it can compact at a good point. After compaction the level drops and later
+  steps are noted again. The note also carries each plan window of the
+  current provider (percent used and reset time) and the session cost, for
+  example
 
-  Account-wide numbers (pay-per-use spend, extra usage on or off) are never
-  sent. A note goes out as steering when a tool call starts, since a model
+  ```
+  [usage: context 212K tokens (21% of 1000K); passed 200K; anthropic 5-hour session: 21% used, resets 2026-12-16T17:00:00.000Z; this pi session has cost $3.20 so far]
+  ```
+
+  Plan usage and cost never trigger a note themselves. The session cost
+  counts the session's own model calls and the usage entries of kind
+  `subagent` that babysit records for agents the session started.
+
+  A note goes out as steering when a tool call starts, since a model
   call follows anyway; a note that comes while the agent is idle or about to
   finish waits for the next run instead of starting a turn of its own.
 

@@ -25,12 +25,10 @@ import {
 	contextNote,
 	contextStep,
 	costFromEntries,
-	costNote,
-	costStep,
 	describeContext,
 	describeCost,
 	initialState,
-	planNotes,
+	planLines,
 	type SessionCost,
 } from "./notify.ts";
 import { describe, formatStatus, HttpError, type Lookup, type PlanUsage } from "./usage.ts";
@@ -119,6 +117,8 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let running = false;
 	let notify = initialState();
+	/** The latest good plan usage of the current provider, for the context note. */
+	let plan: { provider: string; usage: PlanUsage } | undefined;
 	/**
 	 * Notes waiting for the agent. They go out as steering when a tool call
 	 * starts (a model call follows anyway, so no extra turn), else with the
@@ -153,15 +153,6 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	const checkCost = (ctx: ExtensionContext) => {
-		try {
-			const note = costNote(notify, sessionCost(ctx));
-			if (note) deliver([note]);
-		} catch {
-			// Never let accounting break the session.
-		}
-	};
-
 	const stop = () => {
 		clearInterval(timer);
 		timer = undefined;
@@ -174,11 +165,8 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 			const provider = ctx.model?.provider;
 			const result = await lookup(ctx, provider);
 			if (ctx.model?.provider !== provider) return; // Model changed meanwhile.
-			if (result.kind === "usage" && !result.error && provider) {
-				deliver(planNotes(notify, provider, result.usage));
-			}
-			// Subagent usage is recorded whenever a child settles, not only after our own messages.
-			checkCost(ctx);
+			if (result.kind === "usage" && !result.error && provider) plan = { provider, usage: result.usage };
+			else if (result.kind !== "usage") plan = undefined;
 			if (!ctx.hasUI) return;
 			switch (result.kind) {
 				case "unsupported":
@@ -207,10 +195,9 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		stop();
 		notify = initialState();
-		// A resumed session starts from its recorded cost without a note.
+		plan = undefined;
+		// A resumed session starts from its current context length without a note.
 		try {
-			const cost = sessionCost(ctx);
-			notify.costStep = costStep(cost.own + cost.subagents);
 			const tokens = ctx.getContextUsage()?.tokens;
 			if (tokens != null) notify.contextStep = contextStep(tokens);
 		} catch {}
@@ -226,12 +213,11 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 
 	pi.on("message_end", (event, ctx) => {
 		if ((event.message as { role?: string }).role !== "assistant") return;
-		checkCost(ctx);
 		try {
 			const context = ctx.getContextUsage();
 			if (context?.tokens == null) return;
 			const note = contextNote(notify, context.tokens, context.contextWindow);
-			if (note) deliver([note]);
+			if (note) deliver([note, ...(plan ? planLines(plan.provider, plan.usage) : []), describeCost(sessionCost(ctx))]);
 		} catch {
 			// Never let accounting break the session.
 		}
