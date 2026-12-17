@@ -42,6 +42,7 @@ pi install npm:@yusukeshib/pi-token-usage
   - weekly, all models: 1% used, resets 2026-12-19T21:59:59.820Z
   Extra usage is disabled: requests stop at a limit until it resets.
   this pi session has cost $3.20 so far ($1.10 own, $2.10 by subagents it started).
+  The current context 212K tokens (21% of 1000K).
   ```
 
 - **Notes to the agent.** The agent is told about usage it can act on, as a
@@ -51,7 +52,10 @@ pi install npm:@yusukeshib/pi-token-usage
     already at 80% or more;
   - the session cost passing $1, $2, $5, $10, $20, $50, ... The cost counts
     the session's own model calls and the usage entries of kind `subagent`
-    that babysit records for agents the session started, and names both.
+    that babysit records for agents the session started, and names both;
+  - the context passing 200K tokens and every 100K after that, so the agent
+    can compact at a good point. After compaction the level drops and later
+    steps are noted again.
 
   Account-wide numbers (pay-per-use spend, extra usage on or off) are never
   sent. A note goes out as steering when a tool call starts, since a model

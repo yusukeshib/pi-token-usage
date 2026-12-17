@@ -1,5 +1,16 @@
 import { expect, test } from "bun:test";
-import { costFromEntries, costNote, costStep, describeCost, initialState, percentStep, planNotes } from "./notify.ts";
+import {
+	contextNote,
+	contextStep,
+	costFromEntries,
+	costNote,
+	costStep,
+	describeContext,
+	describeCost,
+	initialState,
+	percentStep,
+	planNotes,
+} from "./notify.ts";
 import type { PlanUsage } from "./usage.ts";
 
 const reset1 = new Date("2026-12-16T17:00:00Z");
@@ -60,4 +71,18 @@ test("cost notes once per step", () => {
 	expect(costNote(s, { own: 0.5, subagents: 0.6 })).toContain("passed $1");
 	expect(costNote(s, { own: 1.5, subagents: 0 })).toBeUndefined();
 	expect(costNote(s, { own: 1, subagents: 4 })).toContain("passed $5");
+});
+
+test("context notes from 200K, every 100K, again after compaction", () => {
+	const s = initialState();
+	expect([0, 199_999, 200_000, 299_999, 300_000, 1_050_000].map(contextStep)).toEqual([
+		0, 0, 200_000, 200_000, 300_000, 1_000_000,
+	]);
+	expect(contextNote(s, 150_000, 1_000_000)).toBeUndefined();
+	expect(contextNote(s, 212_000, 1_000_000)).toBe("context 212K tokens (21% of 1000K); passed 200K");
+	expect(contextNote(s, 250_000, 1_000_000)).toBeUndefined();
+	expect(contextNote(s, 301_000)).toBe("context 301K tokens; passed 300K");
+	expect(contextNote(s, 40_000)).toBeUndefined(); // Compaction.
+	expect(contextNote(s, 205_000)).toContain("passed 200K");
+	expect(describeContext(80_000, 200_000)).toBe("context 80K tokens (40% of 200K)");
 });

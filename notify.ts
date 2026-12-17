@@ -8,6 +8,10 @@
  * - Session cost: a note when the cost of this pi session crosses a step of
  *   $1, $2, $5, $10, $20, $50, ...
  *
+ * - Context length: a note when the context passes 200K tokens and every
+ *   100K after that. After compaction the level drops, so later steps are
+ *   noted again.
+ *
  * Account-wide numbers (pay-per-use spend, extra usage on/off) are never
  * notified: the agent cannot act on them.
  */
@@ -35,10 +39,37 @@ type WindowState = { step: number; resetsAt?: number };
 export type NotifyState = {
 	windows: Map<string, WindowState>;
 	costStep: number;
+	contextStep: number;
 };
 
 export function initialState(): NotifyState {
-	return { windows: new Map(), costStep: 0 };
+	return { windows: new Map(), costStep: 0, contextStep: 0 };
+}
+
+export const CONTEXT_FIRST_STEP = 200_000;
+export const CONTEXT_STEP = 100_000;
+
+/** 0 below 200K tokens, then 200K, 300K, 400K, ... */
+export function contextStep(tokens: number): number {
+	if (!(tokens >= CONTEXT_FIRST_STEP)) return 0;
+	return Math.floor(tokens / CONTEXT_STEP) * CONTEXT_STEP;
+}
+
+const k = (tokens: number) => `${Math.round(tokens / 1000)}K`;
+
+/** `context 212K tokens (21% of 1000K)`. */
+export function describeContext(tokens: number, contextWindow?: number): string {
+	const share = contextWindow ? ` (${Math.round((tokens / contextWindow) * 100)}% of ${k(contextWindow)})` : "";
+	return `context ${k(tokens)} tokens${share}`;
+}
+
+/** A note when the context entered a higher step; a lower level (compaction) only lowers the baseline. */
+export function contextNote(state: NotifyState, tokens: number, contextWindow?: number): string | undefined {
+	const step = contextStep(tokens);
+	const prev = state.contextStep;
+	state.contextStep = step;
+	if (step <= prev) return undefined;
+	return `${describeContext(tokens, contextWindow)}; passed ${k(step)}`;
 }
 
 /** Notes for the windows of a fresh plan usage reading, `provider`-scoped. */

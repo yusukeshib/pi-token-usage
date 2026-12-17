@@ -21,7 +21,18 @@ import { Type } from "typebox";
 import { fetchAnthropic, isAnthropic, isAnthropicOAuthToken, normalizeAnthropic } from "./anthropic.ts";
 import { codexAccountId, fetchOpenAICodex, isOpenAICodex, normalizeOpenAICodex } from "./openai-codex.ts";
 import { afterFailure, afterSuccess, type Cached, claim, isDue } from "./schedule.ts";
-import { costFromEntries, costNote, costStep, describeCost, initialState, planNotes, type SessionCost } from "./notify.ts";
+import {
+	contextNote,
+	contextStep,
+	costFromEntries,
+	costNote,
+	costStep,
+	describeContext,
+	describeCost,
+	initialState,
+	planNotes,
+	type SessionCost,
+} from "./notify.ts";
 import { describe, formatStatus, HttpError, type Lookup, type PlanUsage } from "./usage.ts";
 
 const STATUS_KEY = "pi-token-usage";
@@ -134,7 +145,10 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const provider = params.provider ?? ctx.model?.provider ?? "none";
 			const plan = describe(provider, await lookup(ctx, provider));
-			const text = `${plan}\n${describeCost(sessionCost(ctx))}.`;
+			const context = ctx.getContextUsage();
+			const contextLine =
+				context?.tokens != null ? `\nThe current ${describeContext(context.tokens, context.contextWindow)}.` : "";
+			const text = `${plan}\n${describeCost(sessionCost(ctx))}.${contextLine}`;
 			return { content: [{ type: "text", text }], details: {} };
 		},
 	});
@@ -197,6 +211,8 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 		try {
 			const cost = sessionCost(ctx);
 			notify.costStep = costStep(cost.own + cost.subagents);
+			const tokens = ctx.getContextUsage()?.tokens;
+			if (tokens != null) notify.contextStep = contextStep(tokens);
 		} catch {}
 		pending = [];
 		void update(ctx);
@@ -209,7 +225,16 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("message_end", (event, ctx) => {
-		if ((event.message as { role?: string }).role === "assistant") checkCost(ctx);
+		if ((event.message as { role?: string }).role !== "assistant") return;
+		checkCost(ctx);
+		try {
+			const context = ctx.getContextUsage();
+			if (context?.tokens == null) return;
+			const note = contextNote(notify, context.tokens, context.contextWindow);
+			if (note) deliver([note]);
+		} catch {
+			// Never let accounting break the session.
+		}
 	});
 
 	// Notes that came while the agent was idle go with the next run.
