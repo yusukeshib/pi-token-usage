@@ -21,12 +21,18 @@ import { Type } from "typebox";
 import { fetchAnthropic, isAnthropic, isAnthropicOAuthToken, normalizeAnthropic } from "./anthropic.ts";
 import { codexAccountId, fetchOpenAICodex, isOpenAICodex, normalizeOpenAICodex } from "./openai-codex.ts";
 import { afterFailure, afterSuccess, type Cached, claim, isDue } from "./schedule.ts";
+import { costFromEntries, costNote, costStep, describeCost, initialState, planNotes, type SessionCost } from "./notify.ts";
 import { describe, formatStatus, HttpError, type Lookup, type PlanUsage } from "./usage.ts";
 
 const STATUS_KEY = "pi-token-usage";
+const NOTE_TYPE = "pi-token-usage";
 /** How often the footer re-reads the shared cache; requests follow `schedule.ts`. */
 const REFRESH_MS = 15_000;
 const CACHE_DIR = join(homedir(), ".pi", "agent", "cache", "pi-token-usage");
+
+function sessionCost(ctx: ExtensionContext): SessionCost {
+	return costFromEntries(ctx.sessionManager.getEntries());
+}
 
 type Source = { fetch: () => Promise<unknown>; normalize: (raw: unknown) => PlanUsage };
 
@@ -99,11 +105,27 @@ async function lookup(ctx: ExtensionContext, provider: string | undefined): Prom
 }
 
 export default function tokenUsageExtension(pi: ExtensionAPI) {
+	let timer: ReturnType<typeof setInterval> | undefined;
+	let running = false;
+	let notify = initialState();
+	/**
+	 * Notes waiting for the agent. They go out as steering when a tool call
+	 * starts (a model call follows anyway, so no extra turn), else with the
+	 * next run. Steering at the end of a run would start a turn of its own.
+	 */
+	let pending: string[] = [];
+
+	const noteText = (notes: string[]) => `[usage: ${notes.join("; ")}]`;
+
+	const deliver = (notes: string[]) => {
+		pending.push(...notes);
+	};
+
 	pi.registerTool({
 		name: "token_usage",
 		label: "Token usage",
 		description:
-			"Subscription plan usage of a provider (Claude for anthropic*, ChatGPT for openai-codex*): each rate-limit window's percent used and reset time, and pay-per-use or credit status. Defaults to the current model's provider.",
+			"Subscription plan usage of a provider (Claude for anthropic*, ChatGPT for openai-codex*): each rate-limit window's percent used and reset time, and pay-per-use or credit status, plus the cost of this pi session so far. Defaults to the current model's provider.",
 		parameters: Type.Object({
 			provider: Type.Optional(
 				Type.String({ description: "Provider id, e.g. anthropic, anthropic-personal or openai-codex" }),
@@ -111,13 +133,20 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const provider = params.provider ?? ctx.model?.provider ?? "none";
-			const text = describe(provider, await lookup(ctx, provider));
+			const plan = describe(provider, await lookup(ctx, provider));
+			const text = `${plan}\n${describeCost(sessionCost(ctx))}.`;
 			return { content: [{ type: "text", text }], details: {} };
 		},
 	});
 
-	let timer: ReturnType<typeof setInterval> | undefined;
-	let running = false;
+	const checkCost = (ctx: ExtensionContext) => {
+		try {
+			const note = costNote(notify, sessionCost(ctx));
+			if (note) deliver([note]);
+		} catch {
+			// Never let accounting break the session.
+		}
+	};
 
 	const stop = () => {
 		clearInterval(timer);
@@ -131,6 +160,12 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 			const provider = ctx.model?.provider;
 			const result = await lookup(ctx, provider);
 			if (ctx.model?.provider !== provider) return; // Model changed meanwhile.
+			if (result.kind === "usage" && !result.error && provider) {
+				deliver(planNotes(notify, provider, result.usage));
+			}
+			// Subagent usage is recorded whenever a child settles, not only after our own messages.
+			checkCost(ctx);
+			if (!ctx.hasUI) return;
 			switch (result.kind) {
 				case "unsupported":
 				case "no_auth":
@@ -157,14 +192,39 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		stop();
-		if (!ctx.hasUI) return;
+		notify = initialState();
+		// A resumed session starts from its recorded cost without a note.
+		try {
+			const cost = sessionCost(ctx);
+			notify.costStep = costStep(cost.own + cost.subagents);
+		} catch {}
+		pending = [];
 		void update(ctx);
 		timer = setInterval(() => void update(ctx), REFRESH_MS);
 		timer.unref();
 	});
 
 	pi.on("model_select", (_event, ctx) => {
-		if (ctx.hasUI) void update(ctx);
+		void update(ctx);
+	});
+
+	pi.on("message_end", (event, ctx) => {
+		if ((event.message as { role?: string }).role === "assistant") checkCost(ctx);
+	});
+
+	// Notes that came while the agent was idle go with the next run.
+	pi.on("before_agent_start", () => {
+		if (pending.length === 0) return;
+		const content = noteText(pending);
+		pending = [];
+		return { message: { customType: NOTE_TYPE, content, display: false } };
+	});
+
+	pi.on("tool_execution_start", () => {
+		if (pending.length === 0) return;
+		const content = noteText(pending);
+		pending = [];
+		pi.sendMessage({ customType: NOTE_TYPE, content, display: false }, { deliverAs: "steer" });
 	});
 
 	pi.on("session_shutdown", stop);

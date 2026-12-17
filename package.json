@@ -27,6 +27,7 @@
     "anthropic.ts",
     "openai-codex.ts",
     "schedule.ts",
+    "notify.ts",
     "README.md",
     "LICENSE"
   ],

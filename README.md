@@ -41,7 +41,22 @@ pi install npm:@yusukeshib/pi-token-usage
   - 5-hour session: 2% used, resets 2026-12-16T16:59:59.820Z
   - weekly, all models: 1% used, resets 2026-12-19T21:59:59.820Z
   Extra usage is disabled: requests stop at a limit until it resets.
+  this pi session has cost $3.20 so far ($1.10 own, $2.10 by subagents it started).
   ```
+
+- **Notes to the agent.** The agent is told about usage it can act on, as a
+  hidden `[usage: ...]` message:
+  - a plan window entering a new step (every 10% below 80%, every 5% from
+    80%) or resetting; the first reading only sets the baseline unless it is
+    already at 80% or more;
+  - the session cost passing $1, $2, $5, $10, $20, $50, ... The cost counts
+    the session's own model calls and the usage entries of kind `subagent`
+    that babysit records for agents the session started, and names both.
+
+  Account-wide numbers (pay-per-use spend, extra usage on or off) are never
+  sent. A note goes out as steering when a tool call starts, since a model
+  call follows anyway; a note that comes while the agent is idle or about to
+  finish waits for the next run instead of starting a turn of its own.
 
 ## Requests and caching
 
