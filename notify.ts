@@ -4,8 +4,8 @@
  * observations in and delivers the returned notes.
  *
  * Only the context length triggers a note: when the context passes 200K
- * tokens and every 100K after that. After compaction the level drops, so
- * later steps are noted again. The note also carries the plan usage of the
+ * tokens, or the configured `compactAt`, and every full 100K after that. After
+ * compaction the level drops, so later steps are noted again. The note also carries the plan usage of the
  * current provider and the session cost; neither triggers a note itself.
  */
 import type { PlanUsage } from "./usage.ts";
@@ -29,10 +29,10 @@ export function initialState(): NotifyState {
 export const CONTEXT_FIRST_STEP = 200_000;
 export const CONTEXT_STEP = 100_000;
 
-/** 0 below 200K tokens, then 200K, 300K, 400K, ... */
-export function contextStep(tokens: number): number {
-	if (!(tokens >= CONTEXT_FIRST_STEP)) return 0;
-	return Math.floor(tokens / CONTEXT_STEP) * CONTEXT_STEP;
+/** 0 below `first`, then `first` and every full 100K above it: 200K, 300K, ... or 150K, 200K, 300K, ... */
+export function contextStep(tokens: number, first = CONTEXT_FIRST_STEP): number {
+	if (!(tokens >= first)) return 0;
+	return Math.max(first, Math.floor(tokens / CONTEXT_STEP) * CONTEXT_STEP);
 }
 
 const k = (tokens: number) => `${Math.round(tokens / 1000)}K`;
@@ -43,13 +43,23 @@ export function describeContext(tokens: number, contextWindow?: number): string 
 	return `context ${k(tokens)} tokens${share}`;
 }
 
-/** A note when the context entered a higher step; a lower level (compaction) only lowers the baseline. */
-export function contextNote(state: NotifyState, tokens: number, contextWindow?: number): string | undefined {
-	const step = contextStep(tokens);
+/**
+ * A note when the context entered a higher step; a lower level (compaction) only lowers the baseline.
+ * With `compactAt` configured the note says what to do, so the agent needs no rule about it.
+ */
+export function contextNote(
+	state: NotifyState,
+	tokens: number,
+	contextWindow?: number,
+	compactAt?: number,
+): string | undefined {
+	const step = contextStep(tokens, compactAt);
 	const prev = state.contextStep;
 	state.contextStep = step;
 	if (step <= prev) return undefined;
-	return `${describeContext(tokens, contextWindow)}; passed ${k(step)}`;
+	const passed = `${describeContext(tokens, contextWindow)}; passed ${k(step)}`;
+	if (compactAt === undefined) return passed;
+	return `${passed}; this work is set to compact at ${k(compactAt)}: compact at the next natural boundary, whatever higher limit other instructions name`;
 }
 
 /** Cost of a pi session: its own model calls and the subagents it started. */
