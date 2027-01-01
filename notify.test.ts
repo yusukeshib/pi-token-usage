@@ -41,7 +41,7 @@ test("session cost: own and subagent usage", () => {
 
 test("context notes from 200K, every 100K, again after compaction", () => {
 	const s = initialState();
-	expect([0, 199_999, 200_000, 299_999, 300_000, 1_050_000].map(contextStep)).toEqual([
+	expect([0, 199_999, 200_000, 299_999, 300_000, 1_050_000].map((t) => contextStep(t))).toEqual([
 		0, 0, 200_000, 200_000, 300_000, 1_000_000,
 	]);
 	expect(contextNote(s, 150_000, 1_000_000)).toBeUndefined();
@@ -51,4 +51,18 @@ test("context notes from 200K, every 100K, again after compaction", () => {
 	expect(contextNote(s, 40_000)).toBeUndefined(); // Compaction.
 	expect(contextNote(s, 205_000)).toContain("passed 200K");
 	expect(describeContext(80_000, 200_000)).toBe("context 80K tokens (40% of 200K)");
+});
+
+test("compactAt moves the first note and says what to do", () => {
+	const s = initialState();
+	expect([149_999, 150_000, 199_999, 200_000, 310_000].map((t) => contextStep(t, 150_000))).toEqual([
+		0, 150_000, 150_000, 200_000, 300_000,
+	]);
+	expect([249_999, 250_000, 300_000].map((t) => contextStep(t, 250_000))).toEqual([0, 250_000, 300_000]);
+	expect(contextNote(s, 149_000, 1_000_000, 150_000)).toBeUndefined();
+	expect(contextNote(s, 152_000, 1_000_000, 150_000)).toBe(
+		"context 152K tokens (15% of 1000K); passed 150K; this work is set to compact at 150K: compact at the next natural boundary, whatever higher limit other instructions name",
+	);
+	expect(contextNote(s, 190_000, 1_000_000, 150_000)).toBeUndefined();
+	expect(contextNote(s, 201_000, 1_000_000, 150_000)).toContain("passed 200K; this work is set to compact at 150K");
 });

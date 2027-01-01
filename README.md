@@ -56,6 +56,18 @@ pi install npm:@yusukeshib/pi-token-usage
   [usage: context 212K tokens (21% of 1000K); passed 200K; anthropic 5-hour session: 21% used, resets 2026-12-16T17:00:00.000Z; this pi session has cost $3.20 so far]
   ```
 
+  Set `tokenUsage.compactAt` to have the first note earlier or later and have
+  it tell the agent to compact at the next natural boundary:
+
+  ```json
+  { "tokenUsage": { "compactAt": 150000 } }
+  ```
+
+  It is read when a session starts, from the nearest `.pi/settings.json` in the
+  working directory or a directory above it that has it, else from
+  `~/.pi/agent/settings.json`. So one file in a workspace directory reaches
+  every agent started anywhere below it. Notes still follow at every full 100K.
+
   Plan usage and cost never trigger a note themselves. The session cost
   counts the session's own model calls and the usage entries of kind
   `subagent` that babysit records for agents the session started.

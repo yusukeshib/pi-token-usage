@@ -20,6 +20,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { fetchAnthropic, isAnthropic, isAnthropicOAuthToken, normalizeAnthropic } from "./anthropic.ts";
 import { codexAccountId, fetchOpenAICodex, isOpenAICodex, normalizeOpenAICodex } from "./openai-codex.ts";
+import { compactAt } from "./settings.ts";
 import { afterFailure, afterSuccess, type Cached, claim, isDue } from "./schedule.ts";
 import {
 	contextNote,
@@ -117,6 +118,8 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let running = false;
 	let notify = initialState();
+	/** The configured context length at which the agent is told to compact. */
+	let limit: number | undefined;
 	/** The latest good plan usage of the current provider, for the context note. */
 	let plan: { provider: string; usage: PlanUsage } | undefined;
 	/**
@@ -196,10 +199,11 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 		stop();
 		notify = initialState();
 		plan = undefined;
+		limit = compactAt(ctx.cwd, pi.getSettings());
 		// A resumed session starts from its current context length without a note.
 		try {
 			const tokens = ctx.getContextUsage()?.tokens;
-			if (tokens != null) notify.contextStep = contextStep(tokens);
+			if (tokens != null) notify.contextStep = contextStep(tokens, limit);
 		} catch {}
 		pending = [];
 		void update(ctx);
@@ -216,7 +220,7 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 		try {
 			const context = ctx.getContextUsage();
 			if (context?.tokens == null) return;
-			const note = contextNote(notify, context.tokens, context.contextWindow);
+			const note = contextNote(notify, context.tokens, context.contextWindow, limit);
 			if (note) deliver([note, ...(plan ? planLines(plan.provider, plan.usage) : []), describeCost(sessionCost(ctx))]);
 		} catch {
 			// Never let accounting break the session.
