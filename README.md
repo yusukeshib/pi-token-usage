@@ -67,6 +67,7 @@ pi install npm:@yusukeshib/pi-token-usage
   working directory or a directory above it that has it, else from
   `~/.pi/agent/settings.json`. So one file in a workspace directory reaches
   every agent started anywhere below it. Notes still follow at every full 100K.
+  Only this number is read there, also in a project pi does not trust.
 
   Plan usage and cost never trigger a note themselves. The session cost
   counts the session's own model calls and the usage entries of kind

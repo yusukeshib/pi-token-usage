@@ -227,6 +227,11 @@ export default function tokenUsageExtension(pi: ExtensionAPI) {
 		}
 	});
 
+	// A waiting note describes the context before the compaction.
+	pi.on("session_compact", () => {
+		pending = [];
+	});
+
 	// Notes that came while the agent was idle go with the next run.
 	pi.on("before_agent_start", () => {
 		if (pending.length === 0) return;
